@@ -1,0 +1,19 @@
+template:
+  name: promote_from_proj
+  type: Step
+  tags: {}
+  spec:
+    timeout: 10m
+    type: ShellScript
+    spec:
+      shell: Bash
+      executionTarget: {}
+      delegateSelectors: []
+      source:
+        type: Inline
+        spec:
+          script: echo "hello testing template test new very latest"
+      environmentVariables: []
+      outputVariables: []
+  identifier: promote_from_proj
+  versionLabel: v1
