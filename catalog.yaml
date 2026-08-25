@@ -3,7 +3,7 @@ kind: Component
 type: website
 identifier: artistreact
 name: artist-react
-owner: user:account/palak.raina@harness.io
+owner: group:account/Test_team_3
 orgIdentifier: default
 projectIdentifier: bootcampcipalak
 spec:
