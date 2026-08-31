@@ -1,0 +1,23 @@
+template:
+  name: DUMMY_REPRO_Parent_StepGroup_Template
+  identifier: DUMMY_REPRO_Parent_StepGroup_Template
+  versionLabel: "1.0"
+  type: StepGroup
+  tags: {}
+  spec:
+    stageType: CI
+    steps:
+      - stepGroup:
+          name: Nested_Child_Group
+          identifier: Nested_Child_Group
+          template:
+            templateRef: account.DUMMY_REPRO_Nested_Child_Template
+            versionLabel: "2.0"
+            templateInputs:
+              variables:
+                - name: CHILD_VAR
+                  type: String
+                  value: <+input>
+                - name: CHILD_VAR_V3
+                  type: String
+                  value: <+input>
