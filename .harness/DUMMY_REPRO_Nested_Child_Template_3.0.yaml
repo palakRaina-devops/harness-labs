@@ -1,0 +1,30 @@
+template:
+  name: DUMMY_REPRO_Nested_Child_Template
+  identifier: DUMMY_REPRO_Nested_Child_Template
+  versionLabel: "3.0"
+  type: StepGroup
+  tags: {}
+  spec:
+    stageType: CI
+    steps:
+      - step:
+          type: ShellScript
+          name: Echo Child V3
+          identifier: Echo_Child_V3
+          spec:
+            shell: Bash
+            onDelegate: true
+            source:
+              type: Inline
+              spec:
+                script: echo "child v3.0 var=<+variable.CHILD_VAR> newvar=<+variable.CHILD_VAR_V3>"
+            environmentVariables: []
+            outputVariables: []
+          timeout: 10m
+    variables:
+      - name: CHILD_VAR
+        type: String
+        value: <+input>
+      - name: CHILD_VAR_V3
+        type: String
+        value: <+input>
