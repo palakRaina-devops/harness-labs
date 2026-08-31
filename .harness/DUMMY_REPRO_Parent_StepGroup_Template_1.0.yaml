@@ -18,6 +18,3 @@ template:
                 - name: CHILD_VAR
                   type: String
                   value: <+input>
-                - name: CHILD_VAR_V3
-                  type: String
-                  value: <+input>
