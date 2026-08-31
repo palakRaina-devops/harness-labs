@@ -12,7 +12,7 @@ template:
           identifier: Nested_Child_Group
           template:
             templateRef: account.DUMMY_REPRO_Nested_Child_Template
-            versionLabel: "2.0"
+            versionLabel: "3.0"
             templateInputs:
               variables:
                 - name: CHILD_VAR
