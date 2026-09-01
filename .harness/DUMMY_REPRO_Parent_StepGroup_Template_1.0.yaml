@@ -12,12 +12,9 @@ template:
           identifier: Nested_Child_Group
           template:
             templateRef: account.DUMMY_REPRO_Nested_Child_Template
-            versionLabel: "3.0"
+            versionLabel: "2.0"
             templateInputs:
               variables:
                 - name: CHILD_VAR
-                  type: String
-                  value: <+input>
-                - name: CHILD_VAR_V3
                   type: String
                   value: <+input>
