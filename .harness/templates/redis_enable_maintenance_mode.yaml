@@ -1,0 +1,775 @@
+template:
+  name: redis_enable_maintenance_mode
+  type: Pipeline
+  projectIdentifier: palak_labs
+  orgIdentifier: default
+  spec:
+    variables:
+      - name: change_record
+        type: String
+        value: <+input>
+        required: true
+      - name: hostname
+        type: String
+        value: <+input>
+        required: true
+      - name: environment
+        type: String
+        value: <+input>
+        required: true
+        description: "Environment: prod or sit"
+        default: sit
+        allowedValues:
+          - sit
+    stages:
+      - stage:
+          name: Validate Change Record
+          identifier: Validate_Change_Record
+          type: Custom
+          spec:
+            execution:
+              steps:
+                - step:
+                    type: ServiceNowApproval
+                    name: validate change in implement state
+                    identifier: validate_change_in_implement_state
+                    spec:
+                      connectorRef: <+input>
+                      ticketNumber: <+pipeline.variables.change_record>
+                      retryInterval: 1m
+                      ticketType: change_request
+                      approvalCriteria:
+                        type: KeyValues
+                        spec:
+                          matchAnyCondition: true
+                          conditions:
+                            - key: state
+                              operator: equals
+                              value: Implement
+                      rejectionCriteria:
+                        type: KeyValues
+                        spec:
+                          matchAnyCondition: true
+                          conditions: []
+                    timeout: 1d
+          tags: {}
+          when:
+            pipelineStatus: Success
+            condition: <+pipeline.variables.environment> != "sit" && <+pipeline.variables.environment> != "prod"
+      - stage:
+          name: Pre-checks
+          identifier: Prechecks
+          type: Custom
+          spec:
+            execution:
+              steps:
+                - step:
+                    type: ShellScript
+                    name: Initial Cluster Status
+                    identifier: initial_cluster_status
+                    spec:
+                      shell: Bash
+                      source:
+                        type: Inline
+                        spec:
+                          script: |
+                            #!/usr/bin/env bash
+                            set -euo pipefail
+
+                            HOST_NAME_RAW="<+pipeline.variables.hostname>"
+                            HOST_NAME="$(echo "$HOST_NAME_RAW" | cut -d'.' -f1 | tr '[:lower:]' '[:upper:]' | xargs)"
+                            ENVIRONMENT="<+pipeline.variables.environment>"
+
+                            # Fetch secrets from Harness
+                            REDIS_USERNAME="<+secrets.getValue("redis_username")>"
+                            REDIS_PASSWORD="<+secrets.getValue("redis_pw")>"
+
+                            if [ -z "$HOST_NAME" ] || [ "$HOST_NAME" = "NULL" ]; then
+                              echo "ERROR: HOST_NAME is empty or not provided"
+                              exit 1
+                            fi
+
+                            if [ -z "$ENVIRONMENT" ]; then
+                              echo "ERROR: ENVIRONMENT is empty or not provided"
+                              exit 1
+                            fi
+
+                            if [ -z "$REDIS_USERNAME" ]; then
+                              echo "ERROR: redis_username secret is empty or not provided"
+                              exit 1
+                            fi
+
+                            if [ -z "$REDIS_PASSWORD" ]; then
+                              echo "ERROR: redis_pw secret is empty or not provided"
+                              exit 1
+                            fi
+
+
+                            # Production nodes
+                            GL_NODES=(
+                              GLOPSR02Z08813
+                              GLOPSR02Z08814
+                              GLOPSR02Z08815
+                              GLOPSR02Z08816
+                              GLOPSR02Z08817
+                            )
+
+                            SL_NODES=(
+                              SLOPSR02Z08219
+                              SLOPSR02Z08220
+                              SLOPSR02Z08221
+                              SLOPSR02Z08222
+                              SLOPSR02Z08223
+                            )
+
+                            # SIT nodes
+                            SIT_NODES=(
+                              SLODSR02Z05980
+                              SLODSR02Z05983
+                              SLODSR02Z05975
+                            )
+
+                            SITE=""
+                            API_BASE=""
+
+                            if [ "$ENVIRONMENT" = "sit" ]; then
+                              for node in "${SIT_NODES[@]}"; do
+                                if [ "$HOST_NAME" = "$node" ]; then
+                                  SITE="sit"
+                                  API_BASE="https://daf-redis-sitrel.intranet.barcapint.com:9443"
+                                  break
+                                fi
+                              done
+                            elif [ "$ENVIRONMENT" = "prod" ]; then
+                              for node in "${GL_NODES[@]}"; do
+                                if [ "$HOST_NAME" = "$node" ]; then
+                                  SITE="gl"
+                                  API_BASE="https://daf-redis-prod-gl.intranet.barcapint.com:9443"
+                                  break
+                                fi
+                              done
+
+                              if [ -z "$SITE" ]; then
+                                for node in "${SL_NODES[@]}"; do
+                                  if [ "$HOST_NAME" = "$node" ]; then
+                                    SITE="sl"
+                                    API_BASE="https://daf-redis-prod-sl.intranet.barcapint.com:9443"
+                                    break
+                                  fi
+                                done
+                              fi
+                            else
+                              echo "ERROR: Invalid environment: $ENVIRONMENT (must be 'prod' or 'sit')"
+                              exit 1
+                            fi
+
+                            if [ -z "$SITE" ]; then
+                              echo "ERROR: Unknown host name: $HOST_NAME for environment: $ENVIRONMENT"
+                              exit 1
+                            fi
+
+                            # Build AUTH_SECRET as base64(username:password)
+                            AUTH_SECRET="$(printf '%s:%s' "$REDIS_USERNAME" "$REDIS_PASSWORD" | base64 | tr -d '\n')"
+
+
+                            echo "Detected site: $SITE (host: $HOST_NAME, environment: $ENVIRONMENT)"
+                            echo "API Base URL: $API_BASE"
+                            echo "AUTH_SECRET generated successfully"
+                      outputVariables:
+                        - name: SITE
+                          type: String
+                          value: SITE
+                        - name: HOST_NAME
+                          type: String
+                          value: HOST_NAME
+                        - name: API_BASE
+                          type: String
+                          value: API_BASE
+                        - name: AUTH_SECRET
+                          type: Secret
+                          value: AUTH_SECRET
+                      executionTarget: {}
+                      environmentVariables: []
+                    timeout: 3m
+                - step:
+                    type: Http
+                    name: Get All Nodes Status
+                    identifier: get_all_nodes_status
+                    spec:
+                      url: <+execution.steps.initial_cluster_status.output.outputVariables.API_BASE>/v1/nodes/status
+                      method: GET
+                      headers:
+                        - key: Accept
+                          value: application/json
+                        - key: Authorization
+                          value: Basic <+execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>
+                      outputVariables:
+                        - name: ALL_NODES_JSON
+                          type: String
+                          value: <+httpResponseBody>
+                      assertion: <+httpResponseCode> == 200
+                    timeout: 30s
+                - step:
+                    type: ShellScript
+                    name: Validate Cluster State
+                    identifier: validate_cluster_state
+                    spec:
+                      shell: Bash
+                      source:
+                        type: Inline
+                        spec:
+                          script: |
+                            #!/usr/bin/env bash
+                            set -euo pipefail
+
+                            # Download jq
+                            curl -s -k https://nexus.barcapint.com/nexus/service/local/repositories/third-party-applications/content/org/stedolan/jq/1.5/jq-1.5-linux64.sh > jq
+                            chmod 750 jq
+
+                            TARGET_HOST="<+execution.steps.initial_cluster_status.output.outputVariables.HOST_NAME>"
+                            ALL_NODES='<+execution.steps.get_all_nodes_status.output.outputVariables.ALL_NODES_JSON>'
+                            API_BASE="<+execution.steps.initial_cluster_status.output.outputVariables.API_BASE>"
+                            AUTH_SECRET="<+execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>"
+                            ENVIRONMENT="<+pipeline.variables.environment>"
+                            ENVIRONMENT_LC=$(printf '%s' "$ENVIRONMENT" | tr '[:upper:]' '[:lower:]')
+
+
+                            echo "========================================="
+                            echo "CLUSTER VALIDATION"
+                            echo "========================================="
+                            echo "Target node: $TARGET_HOST"
+                            echo ""
+
+                            # Get all node IDs
+                            NODE_IDS=$(echo "$ALL_NODES" | ./jq -r 'keys[]')
+
+                            echo "Fetching detailed status for all nodes..."
+                            echo ""
+
+                            # Build detailed status for all nodes
+                            declare -A NODE_ACCEPT_STATUS
+                            declare -A NODE_HOSTNAMES
+
+                            for NODE_ID in $NODE_IDS; do
+                              HOSTNAME=$(echo "$ALL_NODES" | ./jq -r --arg id "$NODE_ID" '.[$id].hostname')
+                              NODE_HOSTNAMES[$NODE_ID]=$HOSTNAME
+                              
+                              # Fetch detailed node info
+                              NODE_DETAIL=$(curl -s -k \
+                                -H "Accept: application/json" \
+                                -H "Authorization: Basic <+execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>" \
+                                "$API_BASE/v1/nodes/$NODE_ID")
+                              
+                              
+                              ACCEPT_SERVERS=$(echo "$NODE_DETAIL" | ./jq -r '.accept_servers | tostring')
+
+                              NODE_ACCEPT_STATUS[$NODE_ID]=$ACCEPT_SERVERS
+                              
+                              ROLE=$(echo "$ALL_NODES" | ./jq -r --arg id "$NODE_ID" '.[$id].role')
+                              STATUS=$(echo "$ALL_NODES" | ./jq -r --arg id "$NODE_ID" '.[$id].node_status')
+                              
+                              # Display formatted status
+                              if [ "$ACCEPT_SERVERS" = "null" ]; then
+                                DISPLAY_STATUS="N/A (secondary default)"
+                              elif [ "$ACCEPT_SERVERS" = "true" ]; then
+                                DISPLAY_STATUS="true (accepting)"
+                              elif [ "$ACCEPT_SERVERS" = "false" ]; then
+                                DISPLAY_STATUS="false (MAINTENANCE)"
+                              else
+                                DISPLAY_STATUS="$ACCEPT_SERVERS"
+                              fi
+                              
+                              echo "  $HOSTNAME (ID: $NODE_ID): Role=$ROLE, Status=$STATUS, Accept_Servers=$DISPLAY_STATUS"
+                              echo ""
+                            done
+
+                            echo "========================================="
+                            echo ""
+
+                            # Extract target node details
+                            TARGET_NODE=$(echo "$ALL_NODES" | ./jq -r --arg host "$TARGET_HOST" '
+                              to_entries[]
+                              | select(.value.hostname | ascii_downcase == ($host | ascii_downcase))
+                              | {
+                                  node_id: .key,
+                                  hostname: .value.hostname,
+                                  role: .value.role,
+                                  node_status: .value.node_status
+                                }
+                            ')
+
+                            if [[ -z "$TARGET_NODE" || "$TARGET_NODE" == "null" ]]; then
+                              echo "ERROR: Target node $TARGET_HOST not found in cluster"
+                              exit 1
+                            fi
+
+                            NODE_ID=$(echo "$TARGET_NODE" | ./jq -r '.node_id')
+                            NODE_ROLE=$(echo "$TARGET_NODE" | ./jq -r '.role')
+                            NODE_STATUS=$(echo "$TARGET_NODE" | ./jq -r '.node_status')
+                            ACCEPT_SERVERS="${NODE_ACCEPT_STATUS[$NODE_ID]}"
+
+                            echo "Target node details:"
+                            echo "  ID: $NODE_ID"
+                            echo "  Role: $NODE_ROLE"
+                            echo "  Status: $NODE_STATUS"
+                            echo "  Accept Servers: $ACCEPT_SERVERS"
+                            echo ""
+
+                            # Check if already in maintenance (only "false" means maintenance)
+                            if [ "$ACCEPT_SERVERS" = "false" ]; then
+                              echo "ERROR: Target node is already in maintenance mode"
+                              exit 1
+                            fi
+
+                            echo " Target node is not in maintenance mode"
+
+                            # Check minimum accepting nodes available after target enters maintenance
+                            case "$ENVIRONMENT_LC" in
+                              prod)
+                                MIN_ACCEPTING_NODES=3
+                                ;;
+                              sit)
+                                MIN_ACCEPTING_NODES=2
+                                ;;
+                              *)
+                                echo "ERROR: Unsupported environment '$ENVIRONMENT'. Expected 'prod' or 'sit'."
+                                exit 1
+                                ;;
+                            esac
+
+                            ACCEPTING_NODE_COUNT=0
+                            ACCEPTING_NODES=""
+                            NON_ACCEPTING_NODES=""
+
+                            for nid in $NODE_IDS; do
+                              if [ "$nid" != "$NODE_ID" ]; then
+                                HOST="${NODE_HOSTNAMES[$nid]}"
+                                ACCEPT="${NODE_ACCEPT_STATUS[$nid]}"
+
+                                if [ "$ACCEPT" = "true" ]; then
+                                  ACCEPTING_NODE_COUNT=$((ACCEPTING_NODE_COUNT + 1))
+                                  ACCEPTING_NODES="${ACCEPTING_NODES}${HOST}, "
+                                else
+                                  NON_ACCEPTING_NODES="${NON_ACCEPTING_NODES}${HOST}(${ACCEPT}), "
+                                fi
+                              fi
+                            done
+
+                            # Remove trailing comma and space
+                            ACCEPTING_NODES=$(echo "$ACCEPTING_NODES" | sed 's/, $//')
+                            NON_ACCEPTING_NODES=$(echo "$NON_ACCEPTING_NODES" | sed 's/, $//')
+
+                            echo "Environment: $ENVIRONMENT"
+                            echo "Minimum required accepting nodes excluding target: $MIN_ACCEPTING_NODES"
+                            echo "Currently accepting nodes excluding target: $ACCEPTING_NODE_COUNT"
+
+                            if [ -n "$ACCEPTING_NODES" ]; then
+                              echo "Accepting nodes: $ACCEPTING_NODES"
+                            fi
+
+                            if [ -n "$NON_ACCEPTING_NODES" ]; then
+                              echo "Non-accepting nodes: $NON_ACCEPTING_NODES"
+                            fi
+
+                            if [ "$ACCEPTING_NODE_COUNT" -lt "$MIN_ACCEPTING_NODES" ]; then
+                              echo "ERROR: Not enough accepting nodes to safely place target node into maintenance."
+                              echo "Required accepting nodes excluding target: $MIN_ACCEPTING_NODES"
+                              echo "Actual accepting nodes excluding target: $ACCEPTING_NODE_COUNT"
+                              exit 1
+                            fi
+
+                            echo " Enough accepting nodes available to continue"
+
+                            # Find available secondary for promotion (if target is primary)
+                            AVAILABLE_SECONDARY_UID=""
+                            if [ "$NODE_ROLE" = "master" ] || [ "$NODE_ROLE" = "primary" ]; then
+                              echo ""
+                              echo "Target is PRIMARY - finding secondary for promotion..."
+                              
+                              for nid in $NODE_IDS; do
+                                if [ "$nid" != "$NODE_ID" ]; then
+                                  ROLE=$(echo "$ALL_NODES" | ./jq -r --arg id "$nid" '.[$id].role')
+                                  ACCEPT="${NODE_ACCEPT_STATUS[$nid]}"
+                                  
+                                  # Accept secondary if not explicitly in maintenance (false)
+                                  if [[ ("$ROLE" = "slave" || "$ROLE" = "secondary") && "$ACCEPT" = "true" ]]; then
+                                    AVAILABLE_SECONDARY_UID=$nid
+                                    break
+                                  fi
+                                fi
+                              done
+                              
+                              if [ -z "$AVAILABLE_SECONDARY_UID" ]; then
+                                echo "ERROR: No available secondary node found for promotion"
+                                exit 1
+                              fi
+                              
+                              # Validate UID format
+                              if ! [[ "$AVAILABLE_SECONDARY_UID" =~ ^[0-9]+$ ]]; then
+                                echo "ERROR: Invalid secondary UID: $AVAILABLE_SECONDARY_UID"
+                                exit 1
+                              fi
+                              
+                              SECONDARY_HOSTNAME="${NODE_HOSTNAMES[$AVAILABLE_SECONDARY_UID]}"
+                              echo "  Selected secondary: $SECONDARY_HOSTNAME (UID: $AVAILABLE_SECONDARY_UID)"
+                            fi
+
+                            echo ""
+                            echo " All pre-checks passed"
+                            echo "========================================="
+
+                            # Export variables
+                            if [ -n "${HARNESS_ENV_EXPORT_FILE:-}" ]; then
+                              echo "NODE_ID=$NODE_ID" >> "$HARNESS_ENV_EXPORT_FILE"
+                              echo "NODE_ROLE=$NODE_ROLE" >> "$HARNESS_ENV_EXPORT_FILE"
+                              echo "NODE_STATUS=$NODE_STATUS" >> "$HARNESS_ENV_EXPORT_FILE"
+                              echo "AVAILABLE_SECONDARY_UID=$AVAILABLE_SECONDARY_UID" >> "$HARNESS_ENV_EXPORT_FILE"
+                            fi
+                      outputVariables:
+                        - name: NODE_ID
+                          type: String
+                          value: NODE_ID
+                        - name: NODE_ROLE
+                          type: String
+                          value: NODE_ROLE
+                        - name: NODE_STATUS
+                          type: String
+                          value: NODE_STATUS
+                        - name: AVAILABLE_SECONDARY_UID
+                          type: String
+                          value: AVAILABLE_SECONDARY_UID
+                      executionTarget: {}
+                      environmentVariables: []
+                    timeout: 3m
+                - step:
+                    type: Http
+                    name: Get Target Node Details
+                    identifier: get_target_node_details
+                    spec:
+                      url: <+execution.steps.initial_cluster_status.output.outputVariables.API_BASE>/v1/nodes/<+execution.steps.validate_cluster_state.output.outputVariables.NODE_ID>
+                      method: GET
+                      headers:
+                        - key: Accept
+                          value: application/json
+                        - key: Authorization
+                          value: Basic <+execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>
+                      outputVariables:
+                        - name: DETAILED_STATUS
+                          type: String
+                          value: <+httpResponseBody>
+                      assertion: <+httpResponseCode> == 200
+                    timeout: 30s
+                    when:
+                      stageStatus: Success
+      - stage:
+          name: Change Primary Node
+          identifier: Change_Primary_Node
+          type: Custom
+          spec:
+            execution:
+              steps:
+                - step:
+                    type: ShellScript
+                    name: Check if Primary
+                    identifier: check_if_primary
+                    spec:
+                      shell: Bash
+                      source:
+                        type: Inline
+                        spec:
+                          script: |
+                            #!/usr/bin/env bash
+                            set -euo pipefail
+
+                            NODE_ROLE="<+pipeline.stages.Prechecks.spec.execution.steps.validate_cluster_state.output.outputVariables.NODE_ROLE>"
+
+                            echo "Current node role: $NODE_ROLE"
+
+                            if [ "$NODE_ROLE" = "master" ] || [ "$NODE_ROLE" = "primary" ]; then
+                              echo "Node is PRIMARY - will promote another node to primary"
+                              exit 0
+                            else
+                              echo "Node is SECONDARY - no primary change needed"
+                              exit 0
+                            fi
+                    timeout: 1m
+                - step:
+                    type: Http
+                    name: Change Master to Different Node
+                    identifier: change_master
+                    spec:
+                      url: <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.API_BASE>/v1/cluster/actions/change_master
+                      method: POST
+                      headers:
+                        - key: Accept
+                          value: application/json
+                        - key: Content-Type
+                          value: application/json
+                        - key: Authorization
+                          value: Basic <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>
+                      requestBody: |
+                        {
+                          "node_uid": "<+pipeline.stages.Prechecks.spec.execution.steps.validate_cluster_state.output.outputVariables.AVAILABLE_SECONDARY_UID>"
+                        }
+                      assertion: <+httpResponseCode> == 200
+                    timeout: 30s
+                    when:
+                      stageStatus: Success
+                      condition: <+pipeline.stages.Prechecks.spec.execution.steps.validate_cluster_state.output.outputVariables.NODE_ROLE> == "master" || <+pipeline.stages.Prechecks.spec.execution.steps.validate_cluster_state.output.outputVariables.NODE_ROLE> == "primary"
+                - step:
+                    type: Wait
+                    name: Wait_1
+                    identifier: Wait_1
+                    spec:
+                      duration: 15s
+                  contextType: Pipeline
+                - step:
+                    type: ShellScript
+                    name: Verify Primary Change
+                    identifier: verify_primary_change
+                    spec:
+                      shell: Bash
+                      source:
+                        type: Inline
+                        spec:
+                          script: |
+                            #!/usr/bin/env bash
+                            set -euo pipefail
+
+                            API_BASE="<+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.API_BASE>"
+                            NODE_ID="<+pipeline.stages.Prechecks.spec.execution.steps.validate_cluster_state.output.outputVariables.NODE_ID>"
+                            AUTH_SECRET="<+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>"
+
+                            curl -s -k \
+                              https://nexus.barcapint.com/nexus/service/local/repositories/third-party-applications/content/org/stedolan/jq/1.5/jq-1.5-linux64.sh \
+                              > jq
+                            chmod 750 jq
+
+                            echo "Verifying role change for node $NODE_ID..."
+
+                            RESPONSE=$(curl -s -k \
+                              -H "Accept: application/json" \
+                              -H "Authorization: Basic <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>" \
+                              "$API_BASE/v1/nodes/status")
+
+                            # Extract role for the specific node ID
+                            CURRENT_ROLE=$(echo "$RESPONSE" | ./jq -r --arg node_id "$NODE_ID" '.[$node_id].role')
+
+                            echo "Current role: $CURRENT_ROLE"
+
+                            if [ "$CURRENT_ROLE" = "slave" ] || [ "$CURRENT_ROLE" = "secondary" ]; then
+                              echo "SUCCESS: Node role changed to $CURRENT_ROLE"
+                              exit 0
+                            elif [ "$CURRENT_ROLE" = "master" ] || [ "$CURRENT_ROLE" = "primary" ]; then
+                              echo "ERROR: Node is still $CURRENT_ROLE after change_master call"
+                              exit 1
+                            else
+                              echo "ERROR: Unexpected role: $CURRENT_ROLE"
+                              exit 1
+                            fi
+                      executionTarget: {}
+                      environmentVariables: []
+                      outputVariables: []
+                    timeout: 1m
+                    when:
+                      stageStatus: Success
+                      condition: <+pipeline.stages.Prechecks.spec.execution.steps.validate_cluster_state.output.outputVariables.NODE_ROLE> == "master" || <+pipeline.stages.Prechecks.spec.execution.steps.validate_cluster_state.output.outputVariables.NODE_ROLE> == "primary"
+          tags: {}
+          when:
+            pipelineStatus: Success
+      - stage:
+          name: Enable maintenance mode
+          identifier: Enable_maintenance_mode
+          description: ""
+          type: Custom
+          spec:
+            execution:
+              steps:
+                - step:
+                    type: Http
+                    name: Enable Maintenance Mode
+                    identifier: enable_maintenance_mode
+                    spec:
+                      url: <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.API_BASE>/v1/nodes/<+pipeline.stages.Prechecks.spec.execution.steps.validate_cluster_state.output.outputVariables.NODE_ID>/actions/maintenance_on
+                      method: POST
+                      headers:
+                        - key: Accept
+                          value: application/json
+                        - key: Content-Type
+                          value: application/json
+                        - key: Authorization
+                          value: Basic <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>
+                      requestBody: |
+                        {
+                          "overwrite_snapshot": true,
+                          "evict_ha_replica": true,
+                          "evict_active_active_replica": true
+                        }
+                      assertion: <+httpResponseCode> == 200
+                    timeout: 30s
+                - step:
+                    type: Http
+                    name: Verify Maintenance Mode
+                    identifier: verify_maintenance_mode
+                    spec:
+                      url: <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.API_BASE>/v1/nodes/<+pipeline.stages.Prechecks.spec.execution.steps.validate_cluster_state.output.outputVariables.NODE_ID>
+                      method: GET
+                      headers:
+                        - key: Accept
+                          value: application/json
+                        - key: Authorization
+                          value: Basic <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>
+                      outputVariables:
+                        - name: FINAL_ACCEPT
+                          type: String
+                          value: <+json.object(httpResponseBody).accept_servers>
+                      assertion: <+httpResponseCode> == 200 && <+json.object(httpResponseBody).accept_servers> == "false"
+                      inputVariables: []
+                    timeout: 30s
+                - step:
+                    type: ShellScript
+                    name: Final Cluster Status
+                    identifier: final_cluster_status
+                    spec:
+                      shell: Bash
+                      source:
+                        type: Inline
+                        spec:
+                          script: |
+                            #!/usr/bin/env bash
+                            set -euo pipefail
+
+                            ENVIRONMENT="<+pipeline.variables.environment>"
+
+                            # Determine API base and secret based on environment
+                            if [ "$ENVIRONMENT" = "sit" ]; then
+                              API_BASE="https://daf-redis-sitrel.intranet.barcapint.com:9443"
+                              SECRET_NAME="SITredisB64"
+                            else
+                              API_BASE_GL="https://daf-redis-prod-gl.intranet.barcapint.com:9443"
+                              API_BASE_SL="https://daf-redis-prod-sl.intranet.barcapint.com:9443"
+                              SECRET_NAME="redisB64"
+                            fi
+
+                            curl -s -k \
+                              https://nexus.barcapint.com/nexus/service/local/repositories/third-party-applications/content/org/stedolan/jq/1.5/jq-1.5-linux64.sh \
+                              > jq
+                            chmod 750 jq
+
+                            echo "========================================="
+                            echo "FINAL CLUSTER STATUS - $ENVIRONMENT"
+                            echo "========================================="
+
+                            if [ "$ENVIRONMENT" = "sit" ]; then
+                              echo -e "\n--- SIT Cluster ---"
+                              RESPONSE=$(curl -s -k \
+                                -H "Accept: application/json" \
+                                -H "Authorization: Basic <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>" \
+                                "$API_BASE/v1/nodes/status")
+                              
+                              NODE_IDS=$(echo "$RESPONSE" | ./jq -r 'keys[]')
+                              
+                              for NODE_ID in $NODE_IDS; do
+                                HOSTNAME=$(echo "$RESPONSE" | ./jq -r --arg id "$NODE_ID" '.[$id].hostname')
+                                ROLE=$(echo "$RESPONSE" | ./jq -r --arg id "$NODE_ID" '.[$id].role')
+                                STATUS=$(echo "$RESPONSE" | ./jq -r --arg id "$NODE_ID" '.[$id].node_status')
+                                
+                                # Fetch detailed node info to get accept_servers
+                                NODE_DETAIL=$(curl -s -k \
+                                  -H "Accept: application/json" \
+                                  -H "Authorization: Basic <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>" \
+                                  "$API_BASE/v1/nodes/$NODE_ID")
+                                
+                                ACCEPT_SERVERS=$(echo "$NODE_DETAIL" | ./jq -r '.accept_servers | tostring')
+                                
+                                # Display formatted status
+                                if [ "$ACCEPT_SERVERS" = "null" ]; then
+                                  DISPLAY_STATUS="N/A (secondary default)"
+                                elif [ "$ACCEPT_SERVERS" = "true" ]; then
+                                  DISPLAY_STATUS="true (accepting)"
+                                elif [ "$ACCEPT_SERVERS" = "false" ]; then
+                                  DISPLAY_STATUS="false (MAINTENANCE)"
+                                else
+                                  DISPLAY_STATUS="$ACCEPT_SERVERS"
+                                fi
+                                
+                                echo "$HOSTNAME: Role=$ROLE, Status=$STATUS, Accept_Servers=$DISPLAY_STATUS"
+                              done
+                            else
+                              echo -e "\n--- GL Cluster ---"
+                              RESPONSE_GL=$(curl -s -k \
+                                -H "Accept: application/json" \
+                                -H "Authorization: Basic <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>" \
+                                "$API_BASE_GL/v1/nodes/status")
+                              
+                              NODE_IDS=$(echo "$RESPONSE_GL" | ./jq -r 'keys[]')
+                              
+                              for NODE_ID in $NODE_IDS; do
+                                HOSTNAME=$(echo "$RESPONSE_GL" | ./jq -r --arg id "$NODE_ID" '.[$id].hostname')
+                                ROLE=$(echo "$RESPONSE_GL" | ./jq -r --arg id "$NODE_ID" '.[$id].role')
+                                STATUS=$(echo "$RESPONSE_GL" | ./jq -r --arg id "$NODE_ID" '.[$id].node_status')
+                                
+                                NODE_DETAIL=$(curl -s -k \
+                                  -H "Accept: application/json" \
+                                  -H "Authorization: Basic <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>" \
+                                  "$API_BASE_GL/v1/nodes/$NODE_ID")
+                                
+                                ACCEPT_SERVERS=$(echo "$NODE_DETAIL" | ./jq -r '.accept_servers | tostring')
+                                
+                                if [ "$ACCEPT_SERVERS" = "null" ]; then
+                                  DISPLAY_STATUS="N/A (secondary default)"
+                                elif [ "$ACCEPT_SERVERS" = "true" ]; then
+                                  DISPLAY_STATUS="true (accepting)"
+                                elif [ "$ACCEPT_SERVERS" = "false" ]; then
+                                  DISPLAY_STATUS="false (MAINTENANCE)"
+                                else
+                                  DISPLAY_STATUS="$ACCEPT_SERVERS"
+                                fi
+                                
+                                echo "$HOSTNAME: Role=$ROLE, Status=$STATUS, Accept_Servers=$DISPLAY_STATUS"
+                              done
+                              
+                              echo -e "\n--- SL Cluster ---"
+                              RESPONSE_SL=$(curl -s -k \
+                                -H "Accept: application/json" \
+                                -H "Authorization: Basic <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>" \
+                                "$API_BASE_SL/v1/nodes/status")
+                              
+                              NODE_IDS=$(echo "$RESPONSE_SL" | ./jq -r 'keys[]')
+                              
+                              for NODE_ID in $NODE_IDS; do
+                                HOSTNAME=$(echo "$RESPONSE_SL" | ./jq -r --arg id "$NODE_ID" '.[$id].hostname')
+                                ROLE=$(echo "$RESPONSE_SL" | ./jq -r --arg id "$NODE_ID" '.[$id].role')
+                                STATUS=$(echo "$RESPONSE_SL" | ./jq -r --arg id "$NODE_ID" '.[$id].node_status')
+                                
+                                NODE_DETAIL=$(curl -s -k \
+                                  -H "Accept: application/json" \
+                                  -H "Authorization: Basic <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.AUTH_SECRET>" \
+                                  "$API_BASE_SL/v1/nodes/$NODE_ID")
+                                
+                                ACCEPT_SERVERS=$(echo "$NODE_DETAIL" | ./jq -r '.accept_servers | tostring')
+                                
+                                if [ "$ACCEPT_SERVERS" = "null" ]; then
+                                  DISPLAY_STATUS="N/A (secondary default)"
+                                elif [ "$ACCEPT_SERVERS" = "true" ]; then
+                                  DISPLAY_STATUS="true (accepting)"
+                                elif [ "$ACCEPT_SERVERS" = "false" ]; then
+                                  DISPLAY_STATUS="false (MAINTENANCE)"
+                                else
+                                  DISPLAY_STATUS="$ACCEPT_SERVERS"
+                                fi
+                                
+                                echo "$HOSTNAME: Role=$ROLE, Status=$STATUS, Accept_Servers=$DISPLAY_STATUS"
+                              done
+                            fi
+
+                            echo "========================================="
+                            echo -e "\nTarget Node: <+pipeline.stages.Prechecks.spec.execution.steps.initial_cluster_status.output.outputVariables.HOST_NAME>"
+                            echo "Action Completed: Maintenance mode enabled"
+                    timeout: 3m
+          tags: {}
+          when:
+            pipelineStatus: Success
+    delegateSelectors: <+input>
+  identifier: redis_enable_maintenance_mode
+  versionLabel: 2.0_temp
