@@ -1,0 +1,51 @@
+pipeline:
+  name: dynrepro_test_suite
+  identifier: dynrepro_test_suite
+  projectIdentifier: palak_labs
+  orgIdentifier: default
+  description: Test pipeline file loaded by the Dynamic stage in dynrepro_deploy_gke (Console View log repro)
+  tags:
+    palak_testing: ""
+  stages:
+    - stage:
+        name: smoke_tests
+        identifier: smoke_tests
+        type: Custom
+        spec:
+          execution:
+            steps:
+              - step:
+                  type: ShellScript
+                  name: run_smoke_tests
+                  identifier: run_smoke_tests
+                  spec:
+                    shell: Bash
+                    executionTarget: {}
+                    onDelegate: true
+                    source:
+                      type: Inline
+                      spec:
+                        script: |-
+                          echo "DYNREPRO_MARKER dynamic stage step run_smoke_tests"
+                          for i in $(seq 1 20); do echo "smoke test line $i"; sleep 1; done
+                    environmentVariables: []
+                    outputVariables: []
+                  timeout: 5m
+              - step:
+                  type: ShellScript
+                  name: run_api_tests
+                  identifier: run_api_tests
+                  spec:
+                    shell: Bash
+                    executionTarget: {}
+                    onDelegate: true
+                    source:
+                      type: Inline
+                      spec:
+                        script: |-
+                          echo "DYNREPRO_MARKER dynamic stage step run_api_tests"
+                          for i in $(seq 1 10); do echo "api test line $i"; done
+                    environmentVariables: []
+                    outputVariables: []
+                  timeout: 5m
+        tags: {}
