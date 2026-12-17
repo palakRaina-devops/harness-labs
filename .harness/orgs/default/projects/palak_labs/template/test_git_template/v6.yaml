@@ -1,0 +1,19 @@
+template:
+  name: C15 PPv2 - feature-service (scale canary to 0 after promote)
+  identifier: name_paren_repro
+  versionLabel: v1
+  type: Step
+  description: Repro for v1 name regex mismatch
+  tags: {}
+  spec:
+    type: ShellScript
+    timeout: 10m
+    spec:
+      shell: Bash
+      onDelegate: true
+      source:
+        type: Inline
+        spec:
+          script: echo "name paren repro"
+      environmentVariables: []
+      outputVariables: []
